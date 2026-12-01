@@ -38,20 +38,31 @@ Claude's Keychain item is read and written through `/usr/bin/security`. If
 `CLAUDE_CONFIG_DIR` is set, the collector looks up that profile's Keychain
 item. If the matching item is absent, it uses that profile's credentials file.
 
-### Ubuntu and Windows via WSL 2
+### Ubuntu 22.04+ and Windows via WSL 2
 
-Build inside Ubuntu, or inside the Ubuntu WSL distro where Claude Code and
-Codex run. With Rust 1.89 or newer, a C toolchain (`build-essential`), and
-`ca-certificates` installed:
+Install inside Ubuntu, or inside the Ubuntu WSL distro where Claude Code and
+Codex run. Releases include x86_64 and arm64 builds. With
+[Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux):
 
 ```sh
-cargo install --locked --path . --root "$HOME/.local"
-"$HOME/.local/bin/agent-usage" refresh
+brew install afitzgerald/agent-usage/agent-usage
+brew services start agent-usage
 ```
 
-For automatic refreshes, install the user timer where systemd is enabled:
+`brew services` installs a systemd user timer that refreshes every minute.
+View logs with `journalctl --user -u sh.brew.agent-usage`. WSL needs systemd
+enabled (`[boot]` `systemd=true` in `/etc/wsl.conf`), and the timer runs only
+while the distro is running. Windows apps can read the published JSON through
+`\\wsl.localhost\<distro>\home\<user>\.local\share\agent-usage\`.
+
+Without Homebrew, download `agent-usage-<version>-linux-<arch>.tar.gz` from the
+[latest release](https://github.com/afitzgerald/agent-usage/releases/latest),
+or build from a checkout with Rust 1.89 or newer and `build-essential`:
 
 ```sh
+mkdir -p ~/.local/bin
+tar -xzf agent-usage-*-linux-*.tar.gz -C ~/.local/bin
+# or: cargo install --locked --path . --root "$HOME/.local"
 mkdir -p ~/.config/systemd/user
 cp Resources/systemd/agent-usage.service Resources/systemd/agent-usage.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -59,16 +70,14 @@ systemctl --user enable --now agent-usage.timer
 ```
 
 Run immediately with `systemctl --user start agent-usage.service`; view logs
-with `journalctl --user -u agent-usage.service`. On WSL, the timer runs only
-while the distro and user service manager are running. Manual refresh works
-without systemd. Windows apps can read the published JSON through
-`\\wsl.localhost\<distro>\home\<user>\.local\share\agent-usage\`.
+with `journalctl --user -u agent-usage.service`. Manual refresh
+(`agent-usage refresh`) works without systemd. Use one installer at a time.
 
 ### Refresh and provider data
 
 Each `agent-usage refresh` counts new transcript lines, publishes the snapshot,
 and exits. It fetches quota when the last fetch is about five minutes old or a
-minute after a window resets. The source-install services invoke it every
+minute after a window resets. Every installer runs it once a
 minute. Scan progress is kept in `claude-scan.json` and `codex-scan.json` next
 to `usage.json`. Missing scan state triggers a recount; `refresh --scan` forces
 a recount and fetches quota immediately. The Rust collector can resume the
