@@ -72,6 +72,11 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
 
+      - name: Set up Rust targets
+        run: |
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       # IDENTITY as a substring codesign matches against the one cert just
       # imported; the Makefile's own lookup needs rg, which the runner lacks.
       - name: Build and sign

@@ -10,20 +10,22 @@ can read. Apps that display it never touch a credential or a transcript.
 - **Models**: the models each agent currently offers, read from the catalog the agent
   caches (`~/.claude/cache/model-catalog`, `~/.codex/models_cache.json`).
 
-It's one process on purpose. Anthropic rotates the OAuth refresh token every
-time it's used, so two apps each renewing their own copy keep invalidating each
-other. Here only `agent-usage` touches the credential, and it shares Claude
-Code's own rather than keeping a copy: a renewal is written back into Claude
-Code's Keychain item.
+Run one collector per user and agent installation. Anthropic rotates the
+OAuth refresh token on use. `agent-usage` shares Claude Code's credential and
+writes renewals back to the same store: Keychain or the local credentials file.
+Collectors using different output directories still share a renewal lock when
+they use the same Claude credential.
 
 ## Install
+
+### macOS 14+
 
 ```sh
 brew install afitzgerald/agent-usage/agent-usage
 brew services start agent-usage
 ```
 
-Or from a checkout (use one or the other; both at once runs two jobs):
+Or from a checkout with Rust 1.89 or newer (use one installer at a time):
 
 ```sh
 make install     # builds, self-tests, signs, and loads the launchd job
@@ -31,28 +33,74 @@ make run         # refresh now instead of waiting for the next interval
 make uninstall
 ```
 
-launchd runs `agent-usage refresh` every minute. A run fetches the quota every
-5 minutes, or a minute after any window resets, and otherwise keeps the last
-numbers. Every run
-counts the transcript lines written since the last run, writes the file and
-exits. Scan progress is kept in `claude-scan.json` and `codex-scan.json` next
-to `usage.json`; without them the next run recounts every log from scratch,
-which takes seconds of CPU. `agent-usage refresh --scan` forces that recount.
 Errors go to `~/Library/Logs/agent-usage.log`.
+Claude's Keychain item is read and written through `/usr/bin/security`. If
+`CLAUDE_CONFIG_DIR` is set, the collector looks up that profile's Keychain
+item. If the matching item is absent, it uses that profile's credentials file.
 
-Codex quota reads `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`) and the
-ChatGPT usage endpoint. Codex owns and renews its credential. API-key-only
-authentication does not provide subscription quota. Codex token history comes
-from `sessions` and `archived_sessions` in that home. Counts use cumulative
-usage deltas; `requests` counts recorded usage changes, not necessarily API
-requests. Forked sessions with an inherited baseline can omit their first event.
+### Ubuntu and Windows via WSL 2
 
-It reads the Claude item through `/usr/bin/security`, the tool Claude Code stores it
-with, so there is no "allow access" dialog.
+Build inside Ubuntu, or inside the Ubuntu WSL distro where Claude Code and
+Codex run. With Rust 1.89 or newer, a C toolchain (`build-essential`), and
+`ca-certificates` installed:
+
+```sh
+cargo install --locked --path . --root "$HOME/.local"
+"$HOME/.local/bin/agent-usage" refresh
+```
+
+For automatic refreshes, install the user timer where systemd is enabled:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp Resources/systemd/agent-usage.service Resources/systemd/agent-usage.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now agent-usage.timer
+```
+
+Run immediately with `systemctl --user start agent-usage.service`; view logs
+with `journalctl --user -u agent-usage.service`. On WSL, the timer runs only
+while the distro and user service manager are running. Manual refresh works
+without systemd. Windows apps can read the published JSON through
+`\\wsl.localhost\<distro>\home\<user>\.local\share\agent-usage\`.
+
+### Refresh and provider data
+
+Each `agent-usage refresh` counts new transcript lines, publishes the snapshot,
+and exits. It fetches quota when the last fetch is about five minutes old or a
+minute after a window resets. The source-install services invoke it every
+minute. Scan progress is kept in `claude-scan.json` and `codex-scan.json` next
+to `usage.json`. Missing scan state triggers a recount; `refresh --scan` forces
+a recount and fetches quota immediately. The Rust collector can resume the
+Swift collector's scan state and last quotas for the default agent directories.
+
+Every profile publishes to the same `usage.json` and `models.json`; the last
+run wins. Quota, renewal and scan state is private to each profile: when
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` names a non-default home, those files get a
+short profile suffix (`state-1a2b3c4d.json`), so alternating runs do not reset
+each other. Fetch, renewal and credential errors are logged with their cause.
+
+Claude reads `projects`, `cache/model-catalog`, and, for file-backed login,
+`.credentials.json` under `~/.claude` or `$CLAUDE_CONFIG_DIR`. Codex reads
+`auth.json`, `models_cache.json`, `sessions`, and `archived_sessions` under
+`~/.codex` or `$CODEX_HOME`. Codex owns and renews its credential. API-key-only
+authentication does not provide subscription quota. Its token counts use
+cumulative deltas; `requests` counts recorded usage changes, which need not
+correspond to API requests. Forked sessions with an inherited baseline can omit
+their first event.
+
+### Native Windows plan
+
+WSL covers agents installed inside the distro. A native Windows build would
+need to discover Windows-side agent homes and credential stores, use Windows
+file IDs to resume transcript scans, verify locking and atomic replacement on
+NTFS, and package a per-user Scheduled Task. The collectors and published
+JSON formats can be reused; add native Windows CI before publishing binaries.
 
 ## The file
 
-`~/Library/Application Support/AgentUsage/usage.json`, written atomically:
+`usage.json` is written atomically to `~/Library/Application Support/AgentUsage/`
+on macOS and `${XDG_DATA_HOME:-$HOME/.local/share}/agent-usage/` on Ubuntu and WSL:
 
 ```json
 {
@@ -103,7 +151,7 @@ Reading it:
   running — say so rather than showing the numbers as current.
 - **`quota.status`**: `ok`; `failed` (the last good quota data is kept); `signedOut`
   (sign the agent back in, `claude login` or `codex login`; windows are empty); `idle`
-  (no credential for that agent on this Mac).
+  (no credential for that agent in this installation).
 - **`percentUsed`** is how much of a window is used up, not how much is left:
   `62` means 38% remains. `spend.percent`, when present, is likewise the
   share of `spend.limit` spent.
@@ -142,7 +190,7 @@ same job writes it, but only about once an hour, since models change rarely:
 ```
 
 - **`agents`** uses the same `agent` keys as `usage.json`. An agent is absent
-  when it hasn't cached a catalog on this Mac.
+  when it hasn't cached a catalog locally.
 - **`models`** is in the agent's own picker order, hidden ones left out.
 - **`thinkingLevels`** are the model's thinking (reasoning effort) levels, lowest
   first. It is absent for a model with no such setting.
@@ -157,6 +205,9 @@ Swift apps can link the `AgentUsageModel` product instead of decoding by hand:
 ```sh
 make selftest
 ```
+
+The same checks run on macOS and Ubuntu in CI. `swift build` builds the
+macOS reader library separately.
 
 ## License
 

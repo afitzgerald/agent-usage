@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh agent usage every minute
+
+[Timer]
+OnStartupSec=1s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

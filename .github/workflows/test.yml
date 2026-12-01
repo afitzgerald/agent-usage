@@ -13,13 +13,23 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-26
+    strategy:
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up Rust
+        run: rustup default stable
+
       - name: Selftest
         run: make selftest
+
+      - name: Swift reader library
+        if: runner.os == 'macOS'
+        run: swift build
 
       - name: Release version rules
         run: ./Scripts/next_version_test.sh
