@@ -54,7 +54,7 @@ jobs:
 
   macos:
     needs: draft
-    runs-on: macos-26
+    runs-on: xcode-27
     env:
       TAG: ${{ needs.draft.outputs.tag }}
     steps:
