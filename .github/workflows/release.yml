@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the signed binary, attaches it to a GitHub release and points the
-# Homebrew formula at it. Deploy dispatches this after every merge to main; a
+# Builds the signed macOS binary and the Linux binaries, attaches them to a
+# GitHub release and points the Homebrew formula at them. Deploy dispatches this after every merge to main; a
 # hand-pushed vX.Y.Z tag (e.g. a minor bump) still triggers it directly.
 on:
   push:
@@ -21,33 +21,46 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: macos-26
+  # Validates the tag and opens a draft release the build jobs upload into.
+  # The release is published only after every archive is attached.
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       # workflow_dispatch can be triggered manually with any string, and
       # inputs.tag feeds straight into checkout's ref: below — reject anything
       # that isn't an exact vX.Y.Z tag before it's used as a ref.
-      - name: Validate tag input
-        if: inputs.tag != ''
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::invalid tag input: $TAG (want vX.Y.Z)" >&2
-            exit 1
-          fi
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
       - name: Resolve version
         id: version
         env:
-          TAG_REF: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          echo "tag=$TAG_REF" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG_REF#v}" >> "$GITHUB_OUTPUT"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid tag: $TAG (want vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # A re-run finds the draft (or release) already there.
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "$TAG" --generate-notes
+
+  macos:
+    needs: draft
+    runs-on: macos-26
+    env:
+      TAG: ${{ needs.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.draft.outputs.tag }}
 
       # Same import as moomux-mac's release.yml: the Developer ID cert into a
       # throwaway keychain that dies with the runner.
@@ -82,28 +95,79 @@ jobs:
       - name: Build and sign
         run: make dist IDENTITY="Developer ID Application"
 
-      - name: Checksum
-        id: archive
-        run: |
-          name="agent-usage-${{ steps.version.outputs.tag }}.zip"
-          mv dist/agent-usage.zip "$name"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(shasum -a 256 "$name" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub release
+      - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" "${{ steps.archive.outputs.name }}" \
-            --title "${{ steps.version.outputs.tag }}" --generate-notes
+          mv dist/agent-usage.zip "agent-usage-$TAG.zip"
+          gh release upload "$TAG" "agent-usage-$TAG.zip" --clobber
+
+  # Built on the oldest supported Ubuntu, so the binary runs on its glibc
+  # and every newer one.
+  linux:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.draft.outputs.tag }}
+
+      - name: Set up Rust
+        run: rustup default stable
+
+      - name: Build and self-test
+        run: |
+          cargo build --locked --release
+          target/release/agent-usage --selftest
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="agent-usage-$TAG-linux-${{ matrix.arch }}.tar.gz"
+          tar -czf "$archive" -C target/release agent-usage
+          gh release upload "$TAG" "$archive" --clobber
+
+  publish:
+    needs: [draft, macos, linux]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.draft.outputs.tag }}
+
+      # Checksums come from the uploaded files, so the formula matches what
+      # brew downloads.
+      - name: Checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -D assets
+          sha() { sha256sum "assets/$1" | cut -d' ' -f1; }
+          Scripts/formula.sh "$TAG" \
+            "$(sha "agent-usage-$TAG.zip")" \
+            "$(sha "agent-usage-$TAG-linux-x86_64.tar.gz")" \
+            "$(sha "agent-usage-$TAG-linux-aarch64.tar.gz")" > agent-usage.rb
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --latest
 
       - name: Publish Homebrew formula
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          ZIP: ${{ steps.archive.outputs.name }}
-          SHA256: ${{ steps.archive.outputs.sha256 }}
         run: |
           # gh as git's credential helper, or the plain `git push` below has
           # nothing to authenticate with on a headless runner.
@@ -112,42 +176,11 @@ jobs:
           rm -rf /tmp/tap
           gh repo clone afitzgerald/homebrew-agent-usage /tmp/tap
           mkdir -p /tmp/tap/Formula
-
-          # `service do` is the launchd job `make install` writes by hand:
-          # `brew services start agent-usage` loads it.
-          cat > /tmp/tap/Formula/agent-usage.rb <<EOF
-          class AgentUsage < Formula
-            desc "Tracks Claude Code usage and writes it to a file any app can read"
-            homepage "https://github.com/afitzgerald/agent-usage"
-            url "https://github.com/afitzgerald/agent-usage/releases/download/${TAG}/${ZIP}"
-            version "${VERSION}"
-            sha256 "${SHA256}"
-            license "MIT"
-
-            depends_on macos: :sonoma
-
-            def install
-              bin.install "agent-usage"
-            end
-
-            service do
-              run [opt_bin/"agent-usage", "refresh"]
-              run_type :interval
-              interval 300
-              process_type :background
-              log_path "#{Dir.home}/Library/Logs/agent-usage.log"
-              error_log_path "#{Dir.home}/Library/Logs/agent-usage.log"
-            end
-
-            test do
-              assert_match "selftest: ok", shell_output("#{bin}/agent-usage --selftest")
-            end
-          end
-          EOF
+          cp agent-usage.rb /tmp/tap/Formula/agent-usage.rb
 
           cd /tmp/tap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/agent-usage.rb
-          git commit -m "agent-usage ${TAG}"
+          git commit -m "agent-usage $TAG"
           git push
