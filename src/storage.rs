@@ -61,7 +61,13 @@ impl Paths {
                 claude.display(),
                 codex.display()
             );
-            format!("-{:x}", Sha256::digest(key.as_bytes()))[..9].to_owned()
+            format!(
+                "-{}",
+                Sha256::digest(key.as_bytes())[..4]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
         };
         Ok(Self {
             output,

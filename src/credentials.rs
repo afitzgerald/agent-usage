@@ -147,7 +147,13 @@ mod keychain {
         };
         let normalized: String = config_dir.nfc().collect();
         let digest = Sha256::digest(normalized.as_bytes());
-        format!("{BASE_SERVICE}-{}", &format!("{digest:x}")[..8])
+        format!(
+            "{BASE_SERVICE}-{}",
+            digest[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
     }
 
     impl Item {
