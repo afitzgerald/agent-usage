@@ -33,3 +33,22 @@ jobs:
 
       - name: Release version rules
         run: ./Scripts/next_version_test.sh
+
+  # Nothing under 72 hours old gets in: a crate that Cargo.lock adds or changes, or an action
+  # in a workflow. Actions must also be pinned to a commit SHA. See Scripts/dependency_age.sh.
+  dependency-age:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install ripgrep
+        run: sudo apt-get install -y ripgrep
+
+      - name: Check dependency age
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: Scripts/dependency_age.sh

@@ -218,6 +218,11 @@ make selftest
 The same checks run on macOS and Ubuntu in CI. `swift build` builds the
 macOS reader library separately.
 
+Nothing published less than 72 hours ago gets in: a crate that `Cargo.lock` adds or
+changes, or an action in a workflow. Pin actions to a commit SHA with the version as a
+trailing comment. CI runs `Scripts/dependency_age.sh`. An urgent security fix that cannot
+wait goes through with `MIN_AGE_HOURS=0`, said out loud in the pull request.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Not affiliated with or endorsed by Anthropic or OpenAI. The
