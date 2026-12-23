@@ -73,6 +73,35 @@ Run immediately with `systemctl --user start agent-usage.service`; view logs
 with `journalctl --user -u agent-usage.service`. Manual refresh
 (`agent-usage refresh`) works without systemd. Use one installer at a time.
 
+### Install the usage-limits skill
+
+The `agent-usage` binary includes a skill for checking usage and watching a
+long-running task near its quota. Install it for the agents you use:
+
+```sh
+agent-usage skill install claude
+agent-usage skill install codex
+agent-usage skill install opencode
+```
+
+Claude Code uses `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/` for a
+custom profile). Codex and OpenCode share `~/.agents/skills/`, so installing
+for one makes the skill available to both. The installer leaves an
+existing `usage-limits/SKILL.md` in place. Run `agent-usage skill` to see the
+bundled version or copy it to a custom location.
+
+The commands also work directly in the terminal:
+
+```sh
+agent-usage quota claude
+agent-usage quota codex watch 80 65
+```
+
+Watch thresholds are percentages **used** in the five-hour and weekly
+windows, respectively. Use `-` to skip a window. The watcher reports a
+threshold but does not stop work itself. Both commands read the running
+collector's `usage.json`; they do not contact providers or read credentials.
+
 ### Refresh and provider data
 
 Each `agent-usage refresh` counts new transcript lines, publishes the snapshot,

@@ -1,8 +1,10 @@
 mod credentials;
 mod models;
 mod quota;
+mod quota_command;
 mod scan;
 mod selftest;
+mod skill;
 mod snapshot;
 mod storage;
 
@@ -18,21 +20,33 @@ use serde::{Deserialize, Serialize};
 use snapshot::{AgentUsage, ModelCatalog, Quota, Snapshot, Timestamp, USAGE_SCHEMA};
 use storage::{Paths, read_json, write_json};
 
+const HELP: &str = "\
+usage: agent-usage [refresh [--scan] | --selftest]
+       agent-usage quota <claude|codex> [watch <5-hour %|-> <weekly %|->]
+       agent-usage skill [install <claude|codex|opencode>]";
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [] => refresh(false),
         [command] if command == "refresh" => refresh(false),
         [command, flag] if command == "refresh" && flag == "--scan" => refresh(true),
+        [command, rest @ ..] if command == "quota" => {
+            return quota_command::run(rest);
+        }
+        [command] if command == "skill" => skill::print(),
+        [command, action, provider] if command == "skill" && action == "install" => {
+            match provider.to_str() {
+                Some(agent @ ("claude" | "codex" | "opencode")) => skill::install(agent),
+                _ => return bad_arguments(),
+            }
+        }
         [flag] if flag == "--selftest" => selftest::run(),
         [flag] if flag == "--help" || flag == "-h" => {
-            println!("usage: agent-usage [refresh [--scan] | --selftest]");
+            println!("{HELP}");
             return ExitCode::SUCCESS;
         }
-        _ => {
-            eprintln!("usage: agent-usage [refresh [--scan] | --selftest]");
-            return ExitCode::from(2);
-        }
+        _ => return bad_arguments(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -41,6 +55,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn bad_arguments() -> ExitCode {
+    eprintln!("{HELP}");
+    ExitCode::from(2)
 }
 
 fn refresh(force: bool) -> Result<()> {
