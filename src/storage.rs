@@ -88,7 +88,7 @@ impl Paths {
     }
 }
 
-fn agent_home(value: Option<&OsStr>, home: &Path, default: &str) -> io::Result<PathBuf> {
+pub fn agent_home(value: Option<&OsStr>, home: &Path, default: &str) -> io::Result<PathBuf> {
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Ok(home.join(default));
     };
