@@ -27,8 +27,10 @@ pub fn is_due(previous: Option<&Quota>, now: DateTime<Utc>) -> bool {
             .iter()
             .filter_map(|window| window.resets_at)
             .any(|reset| {
-                let due = reset.0 + TimeDelta::seconds(60);
-                updated.0 < due && due <= now
+                // Check at rollover, then check again a minute after it if
+                // the first response still reported the expired window.
+                let retry = reset.0 + TimeDelta::seconds(60);
+                (updated.0 < reset.0 && reset.0 <= now) || (updated.0 < retry && retry <= now)
             })
 }
 
@@ -65,20 +67,34 @@ mod tests {
 
     #[test]
     fn fetches_after_reset_or_max_age() {
-        let now = DateTime::from_timestamp(1_788_500_000, 0).unwrap();
+        let reset = DateTime::from_timestamp(1_788_500_000, 0).unwrap();
         let mut quota = Quota::empty(Status::Ok);
-        assert!(is_due(None, now));
-        quota.updated_at = Some(Timestamp(now - TimeDelta::seconds(120)));
+        assert!(is_due(None, reset));
+        quota.updated_at = Some(Timestamp(reset - TimeDelta::seconds(120)));
         quota.windows.push(QuotaWindow {
             kind: "session".into(),
             model: None,
             percent_used: 10,
-            resets_at: Some(Timestamp(now - TimeDelta::seconds(59))),
+            resets_at: Some(Timestamp(reset)),
         });
-        assert!(!is_due(Some(&quota), now));
-        assert!(is_due(Some(&quota), now + TimeDelta::seconds(1)));
-        quota.updated_at = Some(Timestamp(now + TimeDelta::seconds(1)));
-        assert!(!is_due(Some(&quota), now + TimeDelta::seconds(1)));
-        assert!(is_due(Some(&quota), now + TimeDelta::seconds(291)));
+        assert!(!is_due(Some(&quota), reset - TimeDelta::seconds(1)));
+        assert!(is_due(Some(&quota), reset));
+        assert!(is_due(Some(&quota), reset + TimeDelta::seconds(47)));
+
+        // The first post-reset fetch may still return the expired window.
+        quota.updated_at = Some(Timestamp(reset + TimeDelta::seconds(47)));
+        assert!(!is_due(Some(&quota), reset + TimeDelta::seconds(59)));
+        assert!(is_due(Some(&quota), reset + TimeDelta::seconds(60)));
+        let retry = reset + TimeDelta::seconds(107);
+        assert!(is_due(Some(&quota), retry));
+
+        // A fresh window cancels the retry. A still-expired response after
+        // the retry returns to the normal refresh interval.
+        quota.windows[0].resets_at = Some(Timestamp(reset + TimeDelta::hours(5)));
+        assert!(!is_due(Some(&quota), retry));
+        quota.windows[0].resets_at = Some(Timestamp(reset));
+        quota.updated_at = Some(Timestamp(retry));
+        assert!(!is_due(Some(&quota), retry + TimeDelta::seconds(60)));
+        assert!(is_due(Some(&quota), retry + TimeDelta::seconds(290)));
     }
 }
