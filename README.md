@@ -76,9 +76,11 @@ with `journalctl --user -u agent-usage.service`. Manual refresh
 ### Refresh and provider data
 
 Each `agent-usage refresh` counts new transcript lines, publishes the snapshot,
-and exits. It fetches quota when the last fetch is about five minutes old or a
-minute after a window resets. Every installer runs it once a
-minute. Scan progress is kept in `claude-scan.json` and `codex-scan.json` next
+and exits. It fetches quota when the last fetch is about five minutes old or
+when a window reaches its reset time. If the provider still reports the old
+window, the collector checks again once a minute has passed since the reset.
+Every installer runs it once a minute. Scan progress is kept in
+`claude-scan.json` and `codex-scan.json` next
 to `usage.json`. Missing scan state triggers a recount; `refresh --scan` forces
 a recount and fetches quota immediately. The Rust collector can resume the
 Swift collector's scan state and last quotas for the default agent directories.
