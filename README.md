@@ -1,14 +1,14 @@
 # agent-usage
 
-Tracks Claude Code and Codex usage once per machine and writes it to a file that any app
+Tracks Claude Code, Codex, and Antigravity usage once per machine and writes it to a file that any app
 can read. Apps that display it never touch a credential or a transcript.
 
-- **Quota** — 5-hour, weekly and available per-model windows, from each provider’s usage endpoint.
+- **Quota** — 5-hour, weekly and available per-model windows, from each provider’s usage endpoint (or `agy usage --json` for Antigravity).
 - **Banked resets** — how many each agent holds, how many it can currently redeem, and grant details when available.
 - **Tokens** — 30 days of input, output and cache tokens per day and per model,
-  counted from local Claude and Codex session logs. Counts only, nothing priced.
+  counted from local Claude, Codex, and Antigravity session logs. Counts only, nothing priced.
 - **Models**: the models each agent currently offers, read from the catalog the agent
-  caches (`~/.claude/cache/model-catalog`, `~/.codex/models_cache.json`).
+  caches (`~/.claude/cache/model-catalog`, `~/.codex/models_cache.json`) or queries (`agy models`).
 
 Run one collector per user and agent installation. Anthropic rotates the
 OAuth refresh token on use. `agent-usage` shares Claude Code's credential and
@@ -82,19 +82,21 @@ long-running task near its quota. Install it for the agents you use:
 agent-usage skill install claude
 agent-usage skill install codex
 agent-usage skill install opencode
+agent-usage skill install antigravity
 ```
 
 Claude Code uses `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/` for a
-custom profile). Codex and OpenCode share `~/.agents/skills/`, so installing
-for one makes the skill available to both. The installer leaves an
-existing `usage-limits/SKILL.md` in place. Run `agent-usage skill` to see the
-bundled version or copy it to a custom location.
+custom profile). Codex, OpenCode, and Antigravity share `~/.agents/skills/`, so
+installing for one makes the skill available to all of them. The installer
+leaves an existing `usage-limits/SKILL.md` in place. Run `agent-usage skill` to
+see the bundled version or copy it to a custom location.
 
 The commands also work directly in the terminal:
 
 ```sh
 agent-usage quota claude
 agent-usage quota codex watch 80 65
+agent-usage quota antigravity
 ```
 
 Watch thresholds are percentages **used** in the five-hour and weekly
@@ -109,14 +111,14 @@ and exits. It fetches quota when the last fetch is about five minutes old or
 when a window reaches its reset time. If the provider still reports the old
 window, the collector checks again once a minute has passed since the reset.
 Every installer runs it once a minute. Scan progress is kept in
-`claude-scan.json` and `codex-scan.json` next
+`claude-scan.json`, `codex-scan.json`, and `antigravity-scan.json` next
 to `usage.json`. Missing scan state triggers a recount; `refresh --scan` forces
 a recount and fetches quota immediately. The Rust collector can resume the
 Swift collector's scan state and last quotas for the default agent directories.
 
 Every profile publishes to the same `usage.json` and `models.json`; the last
 run wins. Quota, renewal and scan state is private to each profile: when
-`CLAUDE_CONFIG_DIR` or `CODEX_HOME` names a non-default home, those files get a
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `ANTIGRAVITY_HOME` names a non-default home, those files get a
 short profile suffix (`state-1a2b3c4d.json`), so alternating runs do not reset
 each other. Fetch, renewal and credential errors are logged with their cause.
 
@@ -127,7 +129,10 @@ Claude reads `projects`, `cache/model-catalog`, and, for file-backed login,
 authentication does not provide subscription quota. Its token counts use
 cumulative deltas; `requests` counts recorded usage changes, which need not
 correspond to API requests. Forked sessions with an inherited baseline can omit
-their first event.
+their first event. Antigravity queries quota via `agy usage --json` and models
+via `agy models` (using `AGY_BIN`, `PATH`, or common install locations), and
+reads `transcript.jsonl` files under `antigravity-cli/brain`, `antigravity/brain`,
+and `antigravity-ide/brain` in `~/.gemini` or `$ANTIGRAVITY_HOME`.
 
 ### Native Windows plan
 
@@ -185,13 +190,13 @@ on macOS and `${XDG_DATA_HOME:-$HOME/.local/share}/agent-usage/` on Ubuntu and W
 Reading it:
 
 - **`agents`** has one entry per tracked agent, keyed by `agent` (only
-  `"claude"` and `"codex"`). Look an agent up by that key, not by position, and skip
+  `"claude"`, `"codex"`, and `"antigravity"`). Look an agent up by that key, not by position, and skip
   ones you don't know.
 - **Check `generatedAt`.** More than 15 minutes old means the job isn't
   running — say so rather than showing the numbers as current.
 - **`quota.status`**: `ok`; `failed` (the last good quota data is kept); `signedOut`
-  (sign the agent back in, `claude login` or `codex login`; windows are empty); `idle`
-  (no credential for that agent in this installation).
+  (sign the agent back in, `claude login`, `codex login`, or `agy login`; windows are empty); `idle`
+  (no credential or installation for that agent).
 - **`percentUsed`** is how much of a window is used up, not how much is left:
   `62` means 38% remains. `spend.percent`, when present, is likewise the
   share of `spend.limit` spent.
@@ -237,7 +242,7 @@ same job writes it, but only about once an hour, since models change rarely:
 - **`schema`** follows the same rule as `usage.json`'s, counted separately.
 
 Swift apps can link the `AgentUsageModel` product instead of decoding by hand:
-`Snapshot.load()`, `agent(AgentUsage.claude)` or `agent(AgentUsage.codex)`, `isStale()`, `windows.headline` / `.carveOuts`,
+`Snapshot.load()`, `agent(AgentUsage.claude)`, `agent(AgentUsage.codex)`, or `agent(AgentUsage.antigravity)`, `isStale()`, `windows.headline` / `.carveOuts`,
 `QuotaWindow.label()`, `TokenCounts.format()`, `Day.label`, and `ModelCatalog.load()` for `models.json`.
 
 ## Checks
@@ -256,5 +261,5 @@ wait goes through with `MIN_AGE_HOURS=0`, said out loud in the pull request.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Not affiliated with or endorsed by Anthropic or OpenAI. The
-quota endpoint is undocumented and may change without notice.
+MIT, see [LICENSE](LICENSE). Not affiliated with or endorsed by Anthropic, OpenAI, or Google. The
+quota endpoints may change without notice.

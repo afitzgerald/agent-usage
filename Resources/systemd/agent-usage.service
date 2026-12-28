@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh Claude Code and Codex usage
+Description=Refresh Claude Code, Codex, and Antigravity usage
 
 [Service]
 Type=oneshot

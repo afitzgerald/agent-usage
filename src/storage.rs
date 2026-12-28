@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -17,6 +18,9 @@ pub struct Paths {
     /// item after this raw value, not the resolved path.
     pub claude_override: Option<String>,
     pub codex: PathBuf,
+    pub antigravity: PathBuf,
+    /// Path to the `agy` CLI binary, when installed.
+    pub agy: Option<PathBuf>,
     /// Empty for the default agent homes, otherwise a short hash that keeps
     /// each profile's private state apart in the shared output folder.
     profile: String,
@@ -34,12 +38,15 @@ impl Paths {
                 .unwrap_or_else(|| home.join(".local/share"));
             data_home.join("agent-usage")
         };
-        Self::new(
+        let mut paths = Self::new(
             output,
             &home,
             env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
             env::var_os("CODEX_HOME").as_deref(),
-        )
+            env::var_os("ANTIGRAVITY_HOME").as_deref(),
+        )?;
+        paths.agy = discover_agy(&home);
+        Ok(paths)
     }
 
     pub fn new(
@@ -47,35 +54,50 @@ impl Paths {
         home: &Path,
         claude_override: Option<&OsStr>,
         codex_override: Option<&OsStr>,
+        antigravity_override: Option<&OsStr>,
     ) -> Result<Self> {
         let claude_override = claude_override
             .filter(|value| !value.is_empty())
             .map(|value| value.to_string_lossy().into_owned());
         let claude = agent_home(claude_override.as_deref().map(OsStr::new), home, ".claude")?;
         let codex = agent_home(codex_override, home, ".codex")?;
-        let profile = if claude_override.is_none() && codex == home.join(".codex") {
-            String::new()
-        } else {
-            let key = format!(
-                "{claude_override:?}\0{}\0{}",
-                claude.display(),
-                codex.display()
-            );
-            format!(
-                "-{}",
-                Sha256::digest(key.as_bytes())[..4]
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            )
-        };
+        let antigravity = agent_home(antigravity_override, home, ".gemini")?;
+        let default_antigravity = antigravity == home.join(".gemini");
+        let profile =
+            if claude_override.is_none() && codex == home.join(".codex") && default_antigravity {
+                String::new()
+            } else {
+                let mut key = format!(
+                    "{claude_override:?}\0{}\0{}",
+                    claude.display(),
+                    codex.display()
+                );
+                if !default_antigravity {
+                    key.push('\0');
+                    key.push_str(&antigravity.display().to_string());
+                }
+                format!(
+                    "-{}",
+                    Sha256::digest(key.as_bytes())[..4]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                )
+            };
         Ok(Self {
             output,
             claude,
             claude_override,
             codex,
+            antigravity,
+            agy: None,
             profile,
         })
+    }
+
+    pub fn with_agy(mut self, agy: Option<PathBuf>) -> Self {
+        self.agy = agy;
+        self
     }
 
     pub fn is_default(&self) -> bool {
@@ -86,6 +108,46 @@ impl Paths {
     pub fn private(&self, name: &str) -> PathBuf {
         self.output.join(format!("{name}{}.json", self.profile))
     }
+}
+
+fn discover_agy(home: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = env::var_os("AGY_BIN").filter(|value| !value.is_empty()) {
+        let raw = PathBuf::from(explicit);
+        let path = match raw.strip_prefix("~") {
+            Ok(rest) => home.join(rest),
+            Err(_) => raw,
+        };
+        if is_executable(&path) {
+            return Some(path);
+        }
+        eprintln!(
+            "agent-usage: AGY_BIN is not an executable file: {}",
+            path.display()
+        );
+        return None;
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join("agy");
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    // launchd and systemd user services run with a minimal PATH, so check
+    // common Homebrew and user install locations too.
+    let fallbacks = [
+        PathBuf::from("/opt/homebrew/bin/agy"),
+        PathBuf::from("/usr/local/bin/agy"),
+        home.join(".local/bin/agy"),
+        home.join(".gemini/antigravity-cli/bin/agy"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin/agy"),
+    ];
+    fallbacks.into_iter().find(|path| is_executable(path))
+}
+
+fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
 }
 
 pub fn agent_home(value: Option<&OsStr>, home: &Path, default: &str) -> io::Result<PathBuf> {
@@ -167,21 +229,32 @@ mod tests {
     #[test]
     fn profiles_keep_private_state_apart() {
         let home = Path::new("/home/user");
-        let default = Paths::new("/out".into(), home, None, None).unwrap();
+        let default = Paths::new("/out".into(), home, None, None, None).unwrap();
         assert_eq!(default.private("state"), Path::new("/out/state.json"));
-        let explicit_default =
-            Paths::new("/out".into(), home, None, Some(OsStr::new("~/.codex"))).unwrap();
+        let explicit_default = Paths::new(
+            "/out".into(),
+            home,
+            None,
+            Some(OsStr::new("~/.codex")),
+            Some(OsStr::new("~/.gemini")),
+        )
+        .unwrap();
         assert_eq!(explicit_default.private("state"), default.private("state"));
 
-        let work = Paths::new("/out".into(), home, Some(OsStr::new("~/work")), None).unwrap();
+        let work = Paths::new("/out".into(), home, Some(OsStr::new("~/work")), None, None).unwrap();
         assert_eq!(work.claude, Path::new("/home/user/work"));
         assert_eq!(work.claude_override.as_deref(), Some("~/work"));
         let state = work.private("state");
         assert_ne!(state, default.private("state"));
         assert_eq!(state.parent(), Some(Path::new("/out")));
-        let codex = Paths::new("/out".into(), home, None, Some(OsStr::new("/c"))).unwrap();
+        let codex = Paths::new("/out".into(), home, None, Some(OsStr::new("/c")), None).unwrap();
         assert_ne!(codex.private("state"), default.private("state"));
         assert_ne!(codex.private("state"), state);
+        let antigravity =
+            Paths::new("/out".into(), home, None, None, Some(OsStr::new("/g"))).unwrap();
+        assert_ne!(antigravity.private("state"), default.private("state"));
+        assert_ne!(antigravity.private("state"), state);
+        assert_ne!(antigravity.private("state"), codex.private("state"));
     }
 
     #[test]

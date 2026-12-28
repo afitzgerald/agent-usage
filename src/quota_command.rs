@@ -22,7 +22,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         }
         _ => return crate::bad_arguments(),
     };
-    let Some(provider @ ("claude" | "codex")) = provider.to_str() else {
+    let Some(provider @ ("claude" | "codex" | "antigravity")) = provider.to_str() else {
         return crate::bad_arguments();
     };
     let paths = match Paths::discover() {
@@ -198,6 +198,14 @@ mod tests {
                         {"kind": "weekly_scoped", "model": "example", "percentUsed": 100},
                         {"kind": "weekly_all", "percentUsed": 65, "resetsAt": "2026-12-14T12:00:00Z"}
                     ]
+                }},
+                {"agent": "antigravity", "quota": {
+                    "status": status,
+                    "updatedAt": "2026-12-10T11:58:00Z",
+                    "windows": [
+                        {"kind": "session", "percentUsed": 12, "resetsAt": "2026-12-10T16:58:00Z"},
+                        {"kind": "weekly_all", "percentUsed": 34, "resetsAt": "2026-12-17T11:58:00Z"}
+                    ]
                 }}
             ]
         })
@@ -226,6 +234,11 @@ mod tests {
                 "requested 5-hour window is unavailable"
             ))
         ));
+
+        let agy = read_usage(&path, "antigravity", [Some(12), Some(80)], now).unwrap();
+        assert!(agy.reached);
+        assert!(agy.description.contains("5-hour 12% used"));
+        assert!(agy.description.contains("weekly 34% used"));
     }
 
     #[test]
