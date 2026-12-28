@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::snapshot::Quota;
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 

@@ -307,6 +307,9 @@ mod tests {
         let alias_store = Store::file(&alias).unwrap().unwrap();
         let lock = store.try_lock().unwrap().unwrap();
         assert!(alias_store.try_lock().unwrap().is_none());
+        // Explicitly unlock before closing so a concurrent test thread mid-spawn
+        // cannot briefly hold the open file description via a cloned FD.
+        lock.unlock().unwrap();
         drop(lock);
         assert!(alias_store.try_lock().unwrap().is_some());
     }

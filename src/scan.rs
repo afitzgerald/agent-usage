@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -351,6 +351,164 @@ fn add(totals: &mut Totals, day: i32, model: &str, counts: Counts) {
         .add(counts);
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityState {
+    version: u32,
+    offset_minutes: i32,
+    root: Option<String>,
+    files: HashMap<String, Mark>,
+    seen: HashMap<String, i32>,
+    totals: Totals,
+}
+
+pub fn antigravity(
+    previous: Option<AntigravityState>,
+    home: &Path,
+    now: DateTime<Utc>,
+) -> (Tokens, AntigravityState) {
+    let window = Window::new(now);
+    let root_name = home.to_string_lossy().into_owned();
+    let mut state = previous
+        .filter(|old| {
+            old.version == VERSION
+                && old.offset_minutes == window.offset
+                && same_root(&old.root, &root_name, home, ".gemini")
+        })
+        .unwrap_or_else(|| AntigravityState {
+            version: VERSION,
+            offset_minutes: window.offset,
+            root: None,
+            files: HashMap::new(),
+            seen: HashMap::new(),
+            totals: BTreeMap::new(),
+        });
+    state.root = Some(root_name);
+    let mut files = HashMap::new();
+    let planner = memmem::Finder::new(b"\"PLANNER_RESPONSE\"");
+    for (conversation_id, path) in recent_antigravity_logs(home, now) {
+        let key = path.to_string_lossy().into_owned();
+        let known = state.files.remove(&key);
+        let mark = match Tail::open(&path, known) {
+            Ok((tail, _)) => Some(tail.for_each(|line| {
+                if planner.find(line).is_some()
+                    && let Ok(record) = serde_json::from_slice::<AntigravityRecord>(line)
+                {
+                    count_antigravity(&mut state, &window, &conversation_id, record);
+                }
+            })),
+            Err(_) => known,
+        };
+        if let Some(mark) = mark {
+            files.insert(key, mark);
+        }
+    }
+    state.files = files;
+    state.seen.retain(|_, day| *day >= window.oldest);
+    state.totals.retain(|day, _| *day >= window.oldest);
+    (window.tokens(&state.totals), state)
+}
+
+#[derive(Deserialize)]
+struct AntigravityRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    step_index: Option<i64>,
+    created_at: Option<String>,
+    model: Option<String>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    cache_read_tokens: Option<i64>,
+    cache_write_tokens: Option<i64>,
+}
+
+fn count_antigravity(
+    state: &mut AntigravityState,
+    window: &Window,
+    conversation_id: &str,
+    record: AntigravityRecord,
+) {
+    if record.kind.as_deref() != Some("PLANNER_RESPONSE") {
+        return;
+    }
+    let Some(model) = record.model.as_deref().filter(|m| !m.is_empty()) else {
+        return;
+    };
+    let Some(day) = window.day(record.created_at.as_deref()) else {
+        return;
+    };
+    let has_tokens = record.input_tokens.is_some()
+        || record.output_tokens.is_some()
+        || record.cache_read_tokens.is_some()
+        || record.cache_write_tokens.is_some();
+    if !has_tokens {
+        return;
+    }
+    let input = record.input_tokens.unwrap_or_default().max(0);
+    let output = record.output_tokens.unwrap_or_default().max(0);
+    let cache_read = record.cache_read_tokens.unwrap_or_default().max(0);
+    let cache_write = record.cache_write_tokens.unwrap_or_default().max(0);
+    if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 {
+        return;
+    }
+    if let Some(step) = record.step_index {
+        let id = format!("{conversation_id}:{step}");
+        if state.seen.contains_key(&id) {
+            return;
+        }
+        state.seen.insert(id, day);
+    }
+    add(
+        &mut state.totals,
+        day,
+        model,
+        Counts {
+            input,
+            output,
+            cache_write,
+            cache_read,
+            requests: 1,
+        },
+    );
+}
+
+fn recent_antigravity_logs(root: &Path, now: DateTime<Utc>) -> Vec<(String, PathBuf)> {
+    let cutoff = SystemTime::from(now) - Duration::from_secs(35 * 86_400);
+    let mut results = Vec::new();
+    for relative in [
+        "antigravity-cli/brain",
+        "antigravity/brain",
+        "antigravity-ide/brain",
+        "brain",
+    ] {
+        let brain = root.join(relative);
+        let Ok(entries) = fs::read_dir(&brain) else {
+            continue;
+        };
+        let mut conversations: Vec<_> = entries.filter_map(Result::ok).collect();
+        conversations.sort_by_key(|entry| entry.file_name());
+        for entry in conversations {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let transcript = entry.path().join(".system_generated/logs/transcript.jsonl");
+            let is_recent = fs::metadata(&transcript)
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|meta| meta.modified().ok())
+                .is_some_and(|modified| modified >= cutoff);
+            if is_recent {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                results.push((id, transcript));
+            }
+        }
+    }
+    results
+}
+
 fn same_root(recorded: &Option<String>, name: &str, root: &Path, legacy: &str) -> bool {
     match recorded {
         Some(recorded) => recorded == name,
@@ -498,5 +656,99 @@ mod tests {
         assert_eq!(rows, [b"{\"new\":true}\n".to_vec()]);
         assert!(mark.device.is_some());
         assert_eq!(mark.offset, 16);
+    }
+
+    #[test]
+    fn scans_antigravity_transcripts_incrementally_and_deduplicates() {
+        let temp = tempfile::tempdir().unwrap();
+        let logs = temp
+            .path()
+            .join("antigravity-cli/brain/conv-1/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let step1 = json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts,
+            "model": "gemini-4-neon-high",
+            "input_tokens": 1000,
+            "cache_read_tokens": 4000,
+            "output_tokens": 250
+        });
+        let legacy = json!({
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts,
+            "content": "older record without tokens"
+        });
+        let transcript = logs.join("transcript.jsonl");
+        fs::write(&transcript, format!("{step1}\n{legacy}\n")).unwrap();
+        // `transcript_full.jsonl` must not be scanned (would double-count).
+        fs::write(logs.join("transcript_full.jsonl"), format!("{step1}\n")).unwrap();
+
+        let (first, state) = antigravity(None, temp.path(), now);
+        assert_eq!(first.models.len(), 1);
+        assert_eq!(first.models[0].model, "gemini-4-neon-high");
+        assert_eq!(
+            first.models[0].usage,
+            Counts {
+                input: 1000,
+                output: 250,
+                cache_write: 0,
+                cache_read: 4000,
+                requests: 1,
+            }
+        );
+
+        // Append a new step incrementally.
+        let step3 = json!({
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts,
+            "model": "gemini-4-neon-high",
+            "input_tokens": 200,
+            "cache_read_tokens": 5000,
+            "output_tokens": 50
+        });
+        fs::write(&transcript, format!("{step1}\n{legacy}\n{step3}\n")).unwrap();
+        let (second, state) = antigravity(Some(state), temp.path(), now);
+        assert_eq!(
+            second.models[0].usage,
+            Counts {
+                input: 1200,
+                output: 300,
+                cache_write: 0,
+                cache_read: 9000,
+                requests: 2,
+            }
+        );
+
+        // Replace the file (new inode, e.g. compaction) replaying steps 1 & 3
+        // plus a new step 4; previously seen steps must not be double-counted.
+        let step4 = json!({
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts,
+            "model": "gemini-4-neon-high",
+            "input_tokens": 100,
+            "cache_read_tokens": 5200,
+            "output_tokens": 25
+        });
+        let mut replacement = tempfile::NamedTempFile::new_in(&logs).unwrap();
+        use std::io::Write;
+        write!(replacement, "{step1}\n{step3}\n{step4}\n").unwrap();
+        replacement.persist(&transcript).unwrap();
+        let (third, _) = antigravity(Some(state), temp.path(), now);
+        assert_eq!(
+            third.models[0].usage,
+            Counts {
+                input: 1300,
+                output: 325,
+                cache_write: 0,
+                cache_read: 14200,
+                requests: 3,
+            }
+        );
     }
 }

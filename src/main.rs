@@ -22,8 +22,8 @@ use storage::{Paths, read_json, write_json};
 
 const HELP: &str = "\
 usage: agent-usage [refresh [--scan] | --selftest]
-       agent-usage quota <claude|codex> [watch <5-hour %|-> <weekly %|->]
-       agent-usage skill [install <claude|codex|opencode>]";
+       agent-usage quota <claude|codex|antigravity> [watch <5-hour %|-> <weekly %|->]
+       agent-usage skill [install <claude|codex|opencode|antigravity>]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -37,7 +37,9 @@ fn main() -> ExitCode {
         [command] if command == "skill" => skill::print(),
         [command, action, provider] if command == "skill" && action == "install" => {
             match provider.to_str() {
-                Some(agent @ ("claude" | "codex" | "opencode")) => skill::install(agent),
+                Some(agent @ ("claude" | "codex" | "opencode" | "antigravity")) => {
+                    skill::install(agent)
+                }
                 _ => return bad_arguments(),
             }
         }
@@ -73,8 +75,14 @@ struct RefreshState {
     claude_home: PathBuf,
     claude_override: Option<String>,
     codex_home: PathBuf,
+    #[serde(default)]
+    antigravity_home: Option<PathBuf>,
     claude_quota: Option<Quota>,
     codex_quota: Option<Quota>,
+    #[serde(default)]
+    antigravity_quota: Option<Quota>,
+    #[serde(default)]
+    antigravity_models_checked_at: Option<Timestamp>,
     renewal: quota::ClaudeState,
 }
 
@@ -84,8 +92,11 @@ impl RefreshState {
             claude_home: paths.claude.clone(),
             claude_override: paths.claude_override.clone(),
             codex_home: paths.codex.clone(),
+            antigravity_home: Some(paths.antigravity.clone()),
             claude_quota: None,
             codex_quota: None,
+            antigravity_quota: None,
+            antigravity_models_checked_at: None,
             renewal: quota::ClaudeState::default(),
         };
         let Some(previous) = previous else {
@@ -101,6 +112,10 @@ impl RefreshState {
         }
         if previous.codex_home == current.codex_home {
             current.codex_quota = previous.codex_quota;
+        }
+        if previous.antigravity_home.as_deref() == Some(paths.antigravity.as_path()) {
+            current.antigravity_quota = previous.antigravity_quota;
+            current.antigravity_models_checked_at = previous.antigravity_models_checked_at;
         }
         current
     }
@@ -138,8 +153,11 @@ impl RefreshState {
             claude_home: paths.claude.clone(),
             claude_override: None,
             codex_home: paths.codex.clone(),
+            antigravity_home: Some(paths.antigravity.clone()),
             claude_quota: quota("claude"),
             codex_quota: quota("codex"),
+            antigravity_quota: quota("antigravity"),
+            antigravity_models_checked_at: None,
             // Not carried over: a pending renewal costs one extra 401, but a
             // carried rejection count could sign the user out on that 401.
             renewal: quota::ClaudeState::default(),
@@ -162,12 +180,15 @@ fn refresh_at(paths: &Paths, force: bool) -> Result<()> {
     let state_file = paths.private("state");
     let claude_scan_file = paths.private("claude-scan");
     let codex_scan_file = paths.private("codex-scan");
+    let antigravity_scan_file = paths.private("antigravity-scan");
     let previous = read_json(&state_file)
         .or_else(|| RefreshState::from_swift(paths, &state_file, &usage_file));
     let mut state = RefreshState::for_profiles(paths, previous);
     let now = Utc::now();
     let claude_due = force || quota::is_due(state.claude_quota.as_ref(), now);
     let codex_due = force || quota::is_due(state.codex_quota.as_ref(), now);
+    let antigravity_due = force || quota::is_due(state.antigravity_quota.as_ref(), now);
+    let previous_antigravity_status = state.antigravity_quota.as_ref().map(|quota| quota.status);
     if claude_due || codex_due {
         let client = quota::client().context("can't initialize HTTP client")?;
         if claude_due {
@@ -188,6 +209,13 @@ fn refresh_at(paths: &Paths, force: bool) -> Result<()> {
             ));
         }
     }
+    if antigravity_due {
+        state.antigravity_quota = Some(quota::antigravity::refresh(
+            paths.agy.as_deref(),
+            state.antigravity_quota.as_ref(),
+            now,
+        ));
+    }
     let (claude_tokens, claude_scan) = scan::claude(
         if force {
             None
@@ -204,6 +232,15 @@ fn refresh_at(paths: &Paths, force: bool) -> Result<()> {
             read_json(&codex_scan_file)
         },
         &paths.codex,
+        now,
+    );
+    let (antigravity_tokens, antigravity_scan) = scan::antigravity(
+        if force {
+            None
+        } else {
+            read_json(&antigravity_scan_file)
+        },
+        &paths.antigravity,
         now,
     );
 
@@ -223,13 +260,49 @@ fn refresh_at(paths: &Paths, force: bool) -> Result<()> {
                     quota: state.codex_quota.clone(),
                     tokens: Some(codex_tokens),
                 },
+                AgentUsage {
+                    agent: "antigravity".into(),
+                    quota: state.antigravity_quota.clone(),
+                    tokens: Some(antigravity_tokens),
+                },
             ],
         },
     )?;
-    // The catalog is two small cache files. Rebuild it every run so a run
-    // for another profile, or a new model, shows up at once.
-    let catalog = models::catalog(&paths.claude, &paths.codex, now);
+    // Claude and Codex read small local cache files, so rebuild them every run.
+    // Antigravity queries `agy models`, so refresh it on the hourly cadence.
     let published: Option<ModelCatalog> = read_json(&models_file);
+    let cached_antigravity = published.as_ref().and_then(|catalog| {
+        catalog
+            .agents
+            .iter()
+            .find(|agent| agent.agent == "antigravity")
+            .map(|agent| agent.models.clone())
+    });
+    let antigravity_became_ok = previous_antigravity_status != Some(snapshot::Status::Ok)
+        && state
+            .antigravity_quota
+            .as_ref()
+            .is_some_and(|quota| quota.status == snapshot::Status::Ok);
+    let antigravity_models_due = paths.agy.is_some()
+        && (force
+            || published.is_none()
+            || (cached_antigravity.is_none() && antigravity_became_ok)
+            || state
+                .antigravity_models_checked_at
+                .is_none_or(|checked| now - checked.0 >= chrono::TimeDelta::seconds(3_540)));
+    let antigravity_models = if antigravity_models_due {
+        state.antigravity_models_checked_at = Some(Timestamp(now));
+        paths
+            .agy
+            .as_deref()
+            .and_then(models::antigravity)
+            .or(cached_antigravity)
+    } else if paths.agy.is_some() {
+        cached_antigravity
+    } else {
+        None
+    };
+    let catalog = models::catalog(&paths.claude, &paths.codex, antigravity_models, now);
     if models::is_due(published.as_ref(), now)
         || published.is_some_and(|published| published.agents != catalog.agents)
     {
@@ -240,6 +313,7 @@ fn refresh_at(paths: &Paths, force: bool) -> Result<()> {
     // appends from the older state and replaces the snapshot with the result.
     storage::write_scan_state(&claude_scan_file, &claude_scan)?;
     storage::write_scan_state(&codex_scan_file, &codex_scan)?;
+    storage::write_scan_state(&antigravity_scan_file, &antigravity_scan)?;
     Ok(())
 }
 
@@ -254,6 +328,7 @@ mod tests {
             output.to_owned(),
             Path::new("/home/user"),
             claude.map(OsStr::new),
+            None,
             None,
         )
         .unwrap()
@@ -299,6 +374,7 @@ mod tests {
         );
         assert!(switched.claude_quota.is_some());
         assert!(switched.codex_quota.is_none());
+        assert!(switched.antigravity_quota.is_none());
     }
 
     #[test]

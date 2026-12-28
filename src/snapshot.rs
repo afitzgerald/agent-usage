@@ -50,7 +50,7 @@ pub struct AgentModels {
     pub models: Vec<AvailableModel>,
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableModel {
     pub id: String,
