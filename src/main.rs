@@ -22,8 +22,8 @@ use storage::{Paths, read_json, write_json};
 
 const HELP: &str = "\
 usage: agent-usage [refresh [--scan] | --selftest]
-       agent-usage quota <claude|codex|antigravity> [watch <5-hour %|-> <weekly %|->]
-       agent-usage skill [install <claude|codex|opencode|antigravity>]";
+       agent-usage quota <claude|codex|antigravity|agy> [watch <5-hour %|-> <weekly %|->]
+       agent-usage skill [install [--force] <claude|codex|opencode|antigravity|agy>]";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -35,10 +35,16 @@ fn main() -> ExitCode {
             return quota_command::run(rest);
         }
         [command] if command == "skill" => skill::print(),
-        [command, action, provider] if command == "skill" && action == "install" => {
+        [command, action, rest @ ..] if command == "skill" && action == "install" => {
+            let (provider, force) = match rest {
+                [provider] => (provider, false),
+                [flag, provider] if flag == "--force" => (provider, true),
+                [provider, flag] if flag == "--force" => (provider, true),
+                _ => return bad_arguments(),
+            };
             match provider.to_str() {
-                Some(agent @ ("claude" | "codex" | "opencode" | "antigravity")) => {
-                    skill::install(agent)
+                Some(agent @ ("claude" | "codex" | "opencode" | "antigravity" | "agy")) => {
+                    skill::install(agent, force)
                 }
                 _ => return bad_arguments(),
             }

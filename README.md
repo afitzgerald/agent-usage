@@ -82,21 +82,22 @@ long-running task near its quota. Install it for the agents you use:
 agent-usage skill install claude
 agent-usage skill install codex
 agent-usage skill install opencode
-agent-usage skill install antigravity
+agent-usage skill install antigravity   # alias: agy
 ```
 
 Claude Code uses `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/` for a
 custom profile). Codex, OpenCode, and Antigravity share `~/.agents/skills/`, so
-installing for one makes the skill available to all of them. The installer
-leaves an existing `usage-limits/SKILL.md` in place. Run `agent-usage skill` to
-see the bundled version or copy it to a custom location.
+installing for one makes the skill available to all of them. Re-running
+`skill install` upgrades an unmodified older bundled skill in place and leaves
+custom edits intact unless `--force` is passed. Run `agent-usage skill` to see
+the bundled version or copy it to a custom location.
 
 The commands also work directly in the terminal:
 
 ```sh
 agent-usage quota claude
 agent-usage quota codex watch 80 65
-agent-usage quota antigravity
+agent-usage quota antigravity           # alias: agy
 ```
 
 Watch thresholds are percentages **used** in the five-hour and weekly
