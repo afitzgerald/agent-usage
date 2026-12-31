@@ -22,7 +22,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         }
         _ => return crate::bad_arguments(),
     };
-    let Some(provider @ ("claude" | "codex" | "antigravity")) = provider.to_str() else {
+    let Some(provider) = provider.to_str().and_then(normalize_provider) else {
         return crate::bad_arguments();
     };
     let paths = match Paths::discover() {
@@ -70,6 +70,15 @@ pub fn run(args: &[OsString]) -> ExitCode {
             }
         }
         thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn normalize_provider(raw: &str) -> Option<&'static str> {
+    match raw {
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "antigravity" | "agy" => Some("antigravity"),
+        _ => None,
     }
 }
 
@@ -259,5 +268,14 @@ mod tests {
             read_usage(&path, "codex", [None, Some(65)], now),
             Err(ReadError::Stale("quota is more than 30 minutes old"))
         ));
+    }
+
+    #[test]
+    fn normalizes_provider_aliases() {
+        assert_eq!(normalize_provider("claude"), Some("claude"));
+        assert_eq!(normalize_provider("codex"), Some("codex"));
+        assert_eq!(normalize_provider("antigravity"), Some("antigravity"));
+        assert_eq!(normalize_provider("agy"), Some("antigravity"));
+        assert_eq!(normalize_provider("opencode"), None);
     }
 }
